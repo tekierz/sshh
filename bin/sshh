@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+#
+# sshh - Quick SSH connection manager
+# https://github.com/tekierz/sshh
+#
+# Works on macOS, Linux, and Windows (via Git Bash/WSL)
+#
+
+VERSION="1.0.0"
+
+# Config file location (cross-platform)
+if [[ -n "$SSHH_CONFIG" ]]; then
+    CONFIG_FILE="$SSHH_CONFIG"
+elif [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" ]]; then
+    CONFIG_FILE="${USERPROFILE:-$HOME}/.sshh"
+else
+    CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME}/.sshh"
+fi
+
+# Colors (disabled if not a terminal)
+if [[ -t 1 ]]; then
+    CYAN='\033[0;36m'
+    GREEN='\033[0;32m'
+    YELLOW='\033[1;33m'
+    PURPLE='\033[0;35m'
+    RED='\033[0;31m'
+    DIM='\033[2m'
+    BOLD='\033[1m'
+    NC='\033[0m'
+else
+    CYAN='' GREEN='' YELLOW='' PURPLE='' RED='' DIM='' BOLD='' NC=''
+fi
+
+# Parse hosts from config file
+declare -a NAMES CONNECTIONS PORTS IDENTITIES
+
+parse_config() {
+    NAMES=() CONNECTIONS=() PORTS=() IDENTITIES=()
+
+    [[ ! -f "$CONFIG_FILE" ]] && return 1
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        # Skip empty lines and comments
+        [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
+
+        # Parse: name | user@host | port | identity_file
+        IFS='|' read -ra PARTS <<< "$line"
+
+        name=$(echo "${PARTS[0]}" | xargs 2>/dev/null || echo "${PARTS[0]}")
+        conn=$(echo "${PARTS[1]}" | xargs 2>/dev/null || echo "${PARTS[1]}")
+        port=$(echo "${PARTS[2]:-22}" | xargs 2>/dev/null || echo "22")
+        identity=$(echo "${PARTS[3]}" | xargs 2>/dev/null || echo "")
+
+        if [[ -n "$name" && -n "$conn" ]]; then
+            NAMES+=("$name")
+            CONNECTIONS+=("$conn")
+            PORTS+=("$port")
+            IDENTITIES+=("$identity")
+        fi
+    done < "$CONFIG_FILE"
+}
+
+# Show menu
+show_menu() {
+    echo ""
+    echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${PURPLE}  ${BOLD}SSH Quick Connect${NC}${PURPLE}                              v${VERSION}${NC}"
+    echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+
+    for i in "${!NAMES[@]}"; do
+        num=$((i + 1))
+        port_display=""
+        id_display=""
+        [[ "${PORTS[$i]}" != "22" ]] && port_display=" ${DIM}:${PORTS[$i]}${NC}"
+        [[ -n "${IDENTITIES[$i]}" ]] && id_display=" ${DIM}[key]${NC}"
+        printf "  ${YELLOW}%2d${NC}  ${CYAN}%-22s${NC} ${GREEN}%s${NC}%s%s\n" \
+            "$num" "${NAMES[$i]}" "${CONNECTIONS[$i]}" "$port_display" "$id_display"
+    done
+
+    echo ""
+    echo -e "  ${DIM} q  Quit${NC}"
+    echo ""
+    echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+}
+
+# Connect to a host by index
+connect() {
+    local idx=$1
+
+    if [[ $idx -lt 0 || $idx -ge ${#NAMES[@]} ]]; then
+        echo -e "${RED}✗${NC} Invalid selection"
+        return 1
+    fi
+
+    local name="${NAMES[$idx]}"
+    local conn="${CONNECTIONS[$idx]}"
+    local port="${PORTS[$idx]}"
+    local identity="${IDENTITIES[$idx]}"
+
+    echo -e "${GREEN}▶${NC} Connecting to ${CYAN}${name}${NC}..."
+
+    local ssh_args=()
+    [[ "$port" != "22" ]] && ssh_args+=(-p "$port")
+    [[ -n "$identity" ]] && ssh_args+=(-i "$identity")
+
+    exec ssh "${ssh_args[@]}" "$conn"
+}
+
+# Create config file with template
+create_config() {
+    cat > "$CONFIG_FILE" << 'EOF'
+# SSH Quick Connect Configuration
+# ================================
+# Format: Name | user@host | port | identity_file
+# (port and identity_file are optional)
+#
+# Examples:
+# Work Server | admin@192.168.1.100
+# Home NAS | user@nas.local | 2222
+# AWS Instance | ubuntu@ec2-xx-xx.compute.amazonaws.com | 22 | ~/.ssh/aws_key.pem
+# Raspberry Pi | pi@raspberrypi.local
+
+EOF
+    echo -e "${GREEN}✓${NC} Created config file: ${CYAN}$CONFIG_FILE${NC}"
+}
+
+# Show help
+show_help() {
+    cat << EOF
+${BOLD}sshh${NC} - Quick SSH connection manager v${VERSION}
+
+${BOLD}USAGE${NC}
+    sshh [command] [args]
+
+${BOLD}COMMANDS${NC}
+    ${CYAN}(none)${NC}          Show interactive menu
+    ${CYAN}<number>${NC}        Connect directly to host by number
+    ${CYAN}list, -l${NC}        List all configured hosts
+    ${CYAN}edit, -e${NC}        Edit config file in \$EDITOR
+    ${CYAN}add${NC}             Add a new host
+    ${CYAN}remove, rm${NC}      Remove a host by number
+    ${CYAN}config${NC}          Show config file path
+    ${CYAN}version, -v${NC}     Show version
+    ${CYAN}help, -h${NC}        Show this help
+
+${BOLD}EXAMPLES${NC}
+    sshh                          # Show menu
+    sshh 1                        # Connect to first host
+    sshh add "My Server" "user@host.com"
+    sshh add "AWS" "ubuntu@aws.com" 22 ~/.ssh/key.pem
+    sshh rm 3                     # Remove third host
+
+${BOLD}CONFIG${NC}
+    File: ${CYAN}$CONFIG_FILE${NC}
+
+    Format: Name | user@host | port | identity_file
+    (port defaults to 22, identity_file is optional)
+
+${BOLD}ENVIRONMENT${NC}
+    SSHH_CONFIG    Override config file location
+    EDITOR         Editor for 'sshh edit' (default: vim)
+
+EOF
+}
+
+# Add a host
+add_host() {
+    local name="$1"
+    local conn="$2"
+    local port="${3:-22}"
+    local identity="$4"
+
+    if [[ -z "$name" || -z "$conn" ]]; then
+        echo "Usage: sshh add \"Name\" \"user@host\" [port] [identity_file]"
+        return 1
+    fi
+
+    [[ ! -f "$CONFIG_FILE" ]] && create_config
+
+    if [[ -n "$identity" ]]; then
+        echo "$name | $conn | $port | $identity" >> "$CONFIG_FILE"
+    else
+        echo "$name | $conn | $port" >> "$CONFIG_FILE"
+    fi
+
+    echo -e "${GREEN}✓${NC} Added: ${CYAN}$name${NC} → ${GREEN}$conn${NC}"
+}
+
+# Remove a host
+remove_host() {
+    local num="$1"
+
+    if [[ ! "$num" =~ ^[0-9]+$ ]]; then
+        echo "Usage: sshh remove <number>"
+        return 1
+    fi
+
+    parse_config
+    local idx=$((num - 1))
+
+    if [[ $idx -lt 0 || $idx -ge ${#NAMES[@]} ]]; then
+        echo -e "${RED}✗${NC} Invalid host number: $num"
+        return 1
+    fi
+
+    local name="${NAMES[$idx]}"
+
+    # Create temp file without the removed line
+    local temp_file=$(mktemp)
+    local line_num=0
+    local target_line=$((idx + 1))
+    local current_entry=0
+
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((line_num++))
+        if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
+            echo "$line" >> "$temp_file"
+        else
+            ((current_entry++))
+            if [[ $current_entry -ne $num ]]; then
+                echo "$line" >> "$temp_file"
+            fi
+        fi
+    done < "$CONFIG_FILE"
+
+    mv "$temp_file" "$CONFIG_FILE"
+    echo -e "${GREEN}✓${NC} Removed: ${CYAN}$name${NC}"
+}
+
+# Main
+main() {
+    # Handle commands
+    case "${1:-}" in
+        ""|menu)
+            parse_config
+            if [[ ${#NAMES[@]} -eq 0 ]]; then
+                if [[ ! -f "$CONFIG_FILE" ]]; then
+                    echo -e "${YELLOW}!${NC} No config file found."
+                    echo -e "  Create one with: ${CYAN}sshh add \"Name\" \"user@host\"${NC}"
+                    echo -e "  Or edit directly: ${CYAN}sshh edit${NC}"
+                    create_config
+                else
+                    echo -e "${RED}✗${NC} No hosts found in ${CYAN}$CONFIG_FILE${NC}"
+                    echo -e "  Add hosts with: ${CYAN}sshh add \"Name\" \"user@host\"${NC}"
+                fi
+                exit 1
+            fi
+
+            show_menu
+            echo -ne "Select [1-${#NAMES[@]}]: "
+            read -r choice
+
+            [[ "$choice" == "q" || "$choice" == "Q" || -z "$choice" ]] && exit 0
+
+            if [[ "$choice" =~ ^[0-9]+$ ]]; then
+                connect $((choice - 1))
+            else
+                echo -e "${RED}✗${NC} Invalid selection"
+                exit 1
+            fi
+            ;;
+
+        [0-9]*)
+            parse_config
+            connect $(($1 - 1))
+            ;;
+
+        list|-l)
+            parse_config
+            if [[ ${#NAMES[@]} -eq 0 ]]; then
+                echo -e "${YELLOW}!${NC} No hosts configured"
+                exit 1
+            fi
+            show_menu
+            ;;
+
+        edit|-e)
+            [[ ! -f "$CONFIG_FILE" ]] && create_config
+            ${EDITOR:-vim} "$CONFIG_FILE"
+            ;;
+
+        add)
+            shift
+            add_host "$@"
+            ;;
+
+        remove|rm)
+            shift
+            remove_host "$@"
+            ;;
+
+        config)
+            echo "$CONFIG_FILE"
+            ;;
+
+        version|-v|--version)
+            echo "sshh version $VERSION"
+            ;;
+
+        help|-h|--help)
+            show_help
+            ;;
+
+        *)
+            echo -e "${RED}✗${NC} Unknown command: $1"
+            echo "Run 'sshh help' for usage"
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"
