@@ -6,10 +6,12 @@
 # Works on macOS, Linux, and Windows (via Git Bash/WSL)
 #
 
-VERSION="1.0.0"
+set -euo pipefail
+
+VERSION="1.0.1"
 
 # Config file location (cross-platform)
-if [[ -n "$SSHH_CONFIG" ]]; then
+if [[ -n "${SSHH_CONFIG:-}" ]]; then
     CONFIG_FILE="$SSHH_CONFIG"
 elif [[ "$OSTYPE" == "msys" || "$OSTYPE" == "cygwin" ]]; then
     CONFIG_FILE="${USERPROFILE:-$HOME}/.sshh"
@@ -109,6 +111,9 @@ connect() {
 
 # Create config file with template
 create_config() {
+    # Create with secure permissions (user-only read/write)
+    touch "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
     cat > "$CONFIG_FILE" << 'EOF'
 # SSH Quick Connect Configuration
 # ================================
