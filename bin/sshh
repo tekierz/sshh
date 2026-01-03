@@ -8,7 +8,7 @@
 
 set -euo pipefail
 
-VERSION="1.0.1"
+VERSION="1.1.0"
 
 # Config file location (cross-platform)
 if [[ -n "${SSHH_CONFIG:-}" ]]; then
@@ -81,6 +81,7 @@ show_menu() {
     done
 
     echo ""
+    echo -e "  ${DIM} a  Add new host${NC}"
     echo -e "  ${DIM} q  Quit${NC}"
     echo ""
     echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
@@ -143,7 +144,8 @@ ${BOLD}COMMANDS${NC}
     ${CYAN}<number>${NC}        Connect directly to host by number
     ${CYAN}list, -l${NC}        List all configured hosts
     ${CYAN}edit, -e${NC}        Edit config file in \$EDITOR
-    ${CYAN}add${NC}             Add a new host
+    ${CYAN}add${NC}             Add a new host (interactive)
+    ${CYAN}add <args>${NC}      Add host: sshh add "Name" "user@host" [port] [key]
     ${CYAN}remove, rm${NC}      Remove a host by number
     ${CYAN}config${NC}          Show config file path
     ${CYAN}version, -v${NC}     Show version
@@ -152,6 +154,7 @@ ${BOLD}COMMANDS${NC}
 ${BOLD}EXAMPLES${NC}
     sshh                          # Show menu
     sshh 1                        # Connect to first host
+    sshh add                      # Add host interactively
     sshh add "My Server" "user@host.com"
     sshh add "AWS" "ubuntu@aws.com" 22 ~/.ssh/key.pem
     sshh rm 3                     # Remove third host
@@ -169,15 +172,54 @@ ${BOLD}ENVIRONMENT${NC}
 EOF
 }
 
-# Add a host
+# Interactive prompt to add a new host
+add_host_interactive() {
+    echo ""
+    echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo -e "${PURPLE}  ${BOLD}Add New SSH Host${NC}"
+    echo -e "${PURPLE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
+    echo ""
+
+    echo -ne "${CYAN}?${NC} Display name (e.g., Work Server): "
+    read -r name
+    [[ -z "$name" ]] && echo -e "${RED}✗${NC} Name cannot be empty" && return 1
+
+    echo -ne "${CYAN}?${NC} Connection (user@host): "
+    read -r conn
+    [[ -z "$conn" ]] && echo -e "${RED}✗${NC} Connection cannot be empty" && return 1
+
+    echo -ne "${CYAN}?${NC} Port [22]: "
+    read -r port
+    port="${port:-22}"
+
+    echo -ne "${CYAN}?${NC} Identity file (optional, press Enter to skip): "
+    read -r identity
+
+    # Create config file if it doesn't exist
+    [[ ! -f "$CONFIG_FILE" ]] && create_config
+
+    # Add the host
+    if [[ -n "$identity" ]]; then
+        echo "$name | $conn | $port | $identity" >> "$CONFIG_FILE"
+    else
+        echo "$name | $conn | $port" >> "$CONFIG_FILE"
+    fi
+
+    echo ""
+    echo -e "${GREEN}✓${NC} Added: ${CYAN}$name${NC} → ${GREEN}$conn${NC}"
+    return 0
+}
+
+# Add a host from command line
 add_host() {
-    local name="$1"
-    local conn="$2"
+    local name="${1:-}"
+    local conn="${2:-}"
     local port="${3:-22}"
-    local identity="$4"
+    local identity="${4:-}"
 
     if [[ -z "$name" || -z "$conn" ]]; then
         echo "Usage: sshh add \"Name\" \"user@host\" [port] [identity_file]"
+        echo "   or: sshh add  (interactive mode)"
         return 1
     fi
 
@@ -201,7 +243,7 @@ remove_host() {
         return 1
     fi
 
-    parse_config
+    parse_config || true
     local idx=$((num - 1))
 
     if [[ $idx -lt 0 || $idx -ge ${#NAMES[@]} ]]; then
@@ -213,16 +255,13 @@ remove_host() {
 
     # Create temp file without the removed line
     local temp_file=$(mktemp)
-    local line_num=0
-    local target_line=$((idx + 1))
     local current_entry=0
 
     while IFS= read -r line || [[ -n "$line" ]]; do
-        ((line_num++))
         if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
             echo "$line" >> "$temp_file"
         else
-            ((current_entry++))
+            ((current_entry++)) || true
             if [[ $current_entry -ne $num ]]; then
                 echo "$line" >> "$temp_file"
             fi
@@ -230,6 +269,7 @@ remove_host() {
     done < "$CONFIG_FILE"
 
     mv "$temp_file" "$CONFIG_FILE"
+    chmod 600 "$CONFIG_FILE"
     echo -e "${GREEN}✓${NC} Removed: ${CYAN}$name${NC}"
 }
 
@@ -238,44 +278,58 @@ main() {
     # Handle commands
     case "${1:-}" in
         ""|menu)
-            parse_config
+            parse_config || true
             if [[ ${#NAMES[@]} -eq 0 ]]; then
-                if [[ ! -f "$CONFIG_FILE" ]]; then
-                    echo -e "${YELLOW}!${NC} No config file found."
-                    echo -e "  Create one with: ${CYAN}sshh add \"Name\" \"user@host\"${NC}"
-                    echo -e "  Or edit directly: ${CYAN}sshh edit${NC}"
-                    create_config
-                else
-                    echo -e "${RED}✗${NC} No hosts found in ${CYAN}$CONFIG_FILE${NC}"
-                    echo -e "  Add hosts with: ${CYAN}sshh add \"Name\" \"user@host\"${NC}"
+                echo ""
+                echo -e "${YELLOW}!${NC} No SSH hosts configured yet"
+                echo ""
+                echo -ne "${CYAN}?${NC} Would you like to add one now? [Y/n]: "
+                read -r answer
+                if [[ "$answer" =~ ^[Nn] ]]; then
+                    echo -e "Add hosts later with: ${CYAN}sshh add${NC}"
+                    exit 0
                 fi
-                exit 1
+                add_host_interactive
+                # Re-run to show menu with new host
+                exec "$0"
             fi
 
             show_menu
-            echo -ne "Select [1-${#NAMES[@]}]: "
+            echo -ne "Select [1-${#NAMES[@]}/a/q]: "
             read -r choice
 
-            [[ "$choice" == "q" || "$choice" == "Q" || -z "$choice" ]] && exit 0
-
-            if [[ "$choice" =~ ^[0-9]+$ ]]; then
-                connect $((choice - 1))
-            else
-                echo -e "${RED}✗${NC} Invalid selection"
-                exit 1
-            fi
+            case "$choice" in
+                q|Q|"") exit 0 ;;
+                a|A)
+                    add_host_interactive
+                    # Re-run to show updated menu
+                    exec "$0"
+                    ;;
+                [0-9]*)
+                    connect $((choice - 1))
+                    ;;
+                *)
+                    echo -e "${RED}✗${NC} Invalid selection"
+                    exit 1
+                    ;;
+            esac
             ;;
 
         [0-9]*)
-            parse_config
+            parse_config || true
+            if [[ ${#NAMES[@]} -eq 0 ]]; then
+                echo -e "${RED}✗${NC} No hosts configured"
+                exit 1
+            fi
             connect $(($1 - 1))
             ;;
 
         list|-l)
-            parse_config
+            parse_config || true
             if [[ ${#NAMES[@]} -eq 0 ]]; then
                 echo -e "${YELLOW}!${NC} No hosts configured"
-                exit 1
+                echo -e "Add one with: ${CYAN}sshh add${NC}"
+                exit 0
             fi
             show_menu
             ;;
@@ -287,7 +341,11 @@ main() {
 
         add)
             shift
-            add_host "$@"
+            if [[ $# -eq 0 ]]; then
+                add_host_interactive
+            else
+                add_host "$@"
+            fi
             ;;
 
         remove|rm)
