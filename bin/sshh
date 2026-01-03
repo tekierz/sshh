@@ -51,7 +51,7 @@ parse_config() {
         name=$(echo "${PARTS[0]}" | xargs 2>/dev/null || echo "${PARTS[0]}")
         conn=$(echo "${PARTS[1]}" | xargs 2>/dev/null || echo "${PARTS[1]}")
         port=$(echo "${PARTS[2]:-22}" | xargs 2>/dev/null || echo "22")
-        identity=$(echo "${PARTS[3]}" | xargs 2>/dev/null || echo "")
+        identity=$(echo "${PARTS[3]:-}" | xargs 2>/dev/null || echo "")
 
         if [[ -n "$name" && -n "$conn" ]]; then
             NAMES+=("$name")
@@ -107,7 +107,11 @@ connect() {
     [[ "$port" != "22" ]] && ssh_args+=(-p "$port")
     [[ -n "$identity" ]] && ssh_args+=(-i "$identity")
 
-    exec ssh "${ssh_args[@]}" "$conn"
+    if [[ ${#ssh_args[@]} -gt 0 ]]; then
+        exec ssh "${ssh_args[@]}" "$conn"
+    else
+        exec ssh "$conn"
+    fi
 }
 
 # Create config file with template
